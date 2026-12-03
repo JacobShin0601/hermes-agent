@@ -16,18 +16,49 @@ whose own scope has none.
 
 from __future__ import annotations
 
-from typing import Optional, Tuple, Union
+from collections.abc import Iterable
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Optional
 
 from tools.mcp_tool_common import _core
 
 ServerKey = str | tuple[str, str]
+_profile_routes: ContextVar[dict[str, Optional[str]]] = ContextVar("mcp_profile_routes", default={})
+
+
+@contextmanager
+def profile_mcp_routes(scope: Optional[str], names: Iterable[str]):
+    """Route selected profile servers during an editor turn. A present None means a bare key."""
+    token = _profile_routes.set(dict.fromkeys(names, scope))
+    try:
+        yield
+    finally:
+        _profile_routes.reset(token)
+
+
+def _consuming_scope(name: str) -> Optional[str]:
+    routes = _profile_routes.get()
+    return routes[name] if name in routes else _core._mcp_registry_scope()
+
+
+@contextmanager
+def lazy_connection_scope(name: str):
+    """Publish first-use profile connections outside the editor overlay, including their run tasks."""
+    from tools.registry import session_tool_scope
+
+    if name in _profile_routes.get():
+        with session_tool_scope(None), profile_mcp_routes(None, ()):
+            yield
+    else:
+        yield
 
 
 def _server_key(name: str, scope: Optional[str] = None, *, current: bool = True) -> ServerKey:
-    """Connection key for *name* owned by *scope* (the current registry scope when *current*).
+    """Connection key for *name* owned by *scope* (its consuming scope when implicit).
     ``None`` scope (no multiplexer) keeps the bare name."""
     if scope is None and current:
-        scope = _core._mcp_registry_scope()
+        scope = _consuming_scope(name)
     return name if scope is None else (scope, name)
 
 
@@ -53,7 +84,7 @@ def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool
     (live, connecting or lazily registered) when it has one, else a shared connection it
     adopted, else its own (not yet existing) key so bookkeeping lands under this scope."""
     if scope is None and current:
-        scope = _core._mcp_registry_scope()
+        scope = _consuming_scope(name)
     own = _server_key(name, scope, current=False)
     if scope is None or own in _core._servers or own in _core._lazy_server_configs:
         return own

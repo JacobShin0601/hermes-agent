@@ -19,7 +19,9 @@ from tools import mcp_tool_lifecycle as _lifecycle
 from tools import mcp_tool_loop as _loop
 from tools import mcp_tool_registration as _registration
 from tools.mcp_tool_schema import MCP_TOOL_NAME_PREFIX
-from tools.mcp_tool_scope import _key_name, _key_scope, _key_visible_in_scope, _resolve_server_key, _server_key
+from tools.mcp_tool_scope import (
+    _key_name, _key_scope, _key_visible_in_scope, _resolve_server_key, _server_key, lazy_connection_scope,
+)
 
 logger = logging.getLogger("tools.mcp_tool")
 
@@ -285,8 +287,9 @@ def _ensure_lazy_server_connected(server_name: str) -> bool:
     _loop._ensure_mcp_loop()
     connect_timeout = config.get("connect_timeout", _core._DEFAULT_CONNECT_TIMEOUT)
     try:
-        _loop._run_on_mcp_loop(lambda: _discover_and_register_server(server_name, config),
-                               timeout=float(connect_timeout) + 30.0)
+        with lazy_connection_scope(server_name):
+            _loop._run_on_mcp_loop(lambda: _discover_and_register_server(server_name, config),
+                                   timeout=float(connect_timeout) + 30.0)
     except BaseException as exc:
         logger.warning("Lazy MCP connect failed for '%s': %s%s",
                        server_name, _note_connect_failure(server_name, exc), _stderr_tail_note(server_name))
