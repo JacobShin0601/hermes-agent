@@ -1285,6 +1285,30 @@ def refused_turn_result(policy, exc) -> dict | None:
     return result
 
 
+def _editor_profile_servers(policy, authority, config, live):
+    """Allow only native MCP servers selected by this session and still enabled by its profile."""
+    from agent.skill_utils import parse_config_string_list
+    from gateway.session_policy_refresh import _server_name
+    from tools.mcp.models import mcp_server_enabled
+
+    configured = config.get('mcp_servers')
+    if not isinstance(configured, dict) or not configured:
+        return set()
+    # Fail closed: a disabled entry removes the whole named server (MCP servers are never partially stripped).
+    disabled = set(parse_config_string_list((config.get('agent') or {}).get('disabled_toolsets')))
+    selected = set(policy.toolsets) - disabled
+    selected = {_server_name(configured, name) for name in selected} & set(configured)
+    if not selected:
+        return set()
+    current = (profile_config(authority) if live is None else live).get('mcp_servers')
+    if not isinstance(current, dict):
+        return set()
+    if policy.follows_profile and 'toolsets' not in json.loads(policy.request_json):
+        selected &= _resolve_toolsets({}, {**config, 'mcp_servers': current}, policy.source,
+                                     policy.safe_mode, policy.coding_posture)
+    return {name for name in selected if isinstance(current.get(name), dict) and mcp_server_enabled(current[name])}
+
+
 @contextmanager
 def policy_scope(policy, *, authority=None, home=None):
     """Bind a session's frozen policy for a turn. *home* is the profile that owns the session (its
@@ -1307,9 +1331,11 @@ def policy_scope(policy, *, authority=None, home=None):
     # A following session's turn reads its profile once; every resolution in the turn uses that read.
     profile_token = _TURN_PROFILE.set((policy, live))
     active = policy
+    config = None
     if policy.follows_profile:
         from dataclasses import replace
-        active = replace(policy, toolsets=policy.current_toolsets(policy.config(authority, secrets=False)))
+        config = policy.config(authority, secrets=False)
+        active = replace(policy, toolsets=policy.current_toolsets(config))
     cwd_token = set_session_cwd(policy.cwd)
     owner = home if home is not None else getattr(authority, 'profile_id', None)
     terminal_token = bind_terminal_policy(terminal, profile_home=owner)
@@ -1322,7 +1348,12 @@ def policy_scope(policy, *, authority=None, home=None):
         # session never reads the profile: its side tasks use its own saved section (code defaults only).
         aux_scope = (session_auxiliary_scope(policy.config(authority, secrets=False).get('auxiliary'))
                      if policy.ignore_user_config else contextlib.nullcontext())
-        with (editor_scope(policy), editor_mcp_scope(authority, policy), aux_scope,
+        profile_servers = set()
+        if policy.editor_mcp_json and not policy.ignore_user_config and authority is not None:
+            if config is None:
+                config = policy.config(authority, secrets=False)
+            profile_servers = _editor_profile_servers(active, authority, config, live)
+        with (editor_scope(policy), editor_mcp_scope(authority, active, profile_servers), aux_scope,
               policy.client_env_scope()):
             yield
     finally:

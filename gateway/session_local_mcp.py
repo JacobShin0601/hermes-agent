@@ -491,16 +491,21 @@ async def prepare_branch_editor(authority, ref, servers, gate):
 
 
 @contextmanager
-def editor_mcp_scope(authority, policy):
+def editor_mcp_scope(authority, policy, profile_servers):
     if not policy.editor_mcp_json:
         yield
         return
+    from tools.mcp.models import _mcp_registry_scope, profile_mcp_routes
+
     data = json.loads(policy.editor_mcp_json)
     servers = getattr(authority, '_local_editor_mcp', {}).get(data['scope'])
     if servers is None:
         raise AuthorityRefusal('launch_credentials_unavailable')
-    with _borrowed(authority, data['scope'], servers, _frozen_names(data, servers), policy.cwd) as (schemas, _):
+    parent_scope = _mcp_registry_scope()
+    names = _frozen_names(data, servers)
+    with _borrowed(authority, data['scope'], servers, names, policy.cwd) as (schemas, _):
         if schemas != data['schemas']:
             # Drift is re-frozen by the drain before a claim; inside an execution the manifest never changes.
             raise AuthorityRefusal('acp_mcp_schema_changed')
-        yield
+        with profile_mcp_routes(parent_scope, profile_servers - set(names.values())):
+            yield

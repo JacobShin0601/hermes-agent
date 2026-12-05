@@ -368,7 +368,7 @@ def _run_admitted(server_name: str, server: Any, call, tool_timeout: float):
     if not lapsed:
         return result
     # health: allow PLC0415 -- registration imports this module at its top: a module-level import is a cycle
-    if _detach_lapsed_adoption(key, _models._mcp_registry_scope(), admitted):
+    if _detach_lapsed_adoption(key, _models._consuming_scope(server_name), admitted):
         logger.warning("MCP server '%s': the shared connection this profile adopted now runs with "
                        "another identity; detached, the next discovery re-evaluates it", server_name)
     return _RefusedRetry(tool_error(

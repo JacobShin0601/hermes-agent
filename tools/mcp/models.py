@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+from contextlib import contextmanager
 import hashlib
 import json
 import logging
@@ -15,7 +16,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Mapping, Optional
 
 if TYPE_CHECKING:
     from tools.mcp.connection import MCPServerTask
@@ -127,6 +128,38 @@ def _mcp_registry_scope() -> Optional[str]:
     from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
 
     return registry.current_scope_key()
+
+
+# Editor-turn routes: profile servers selected for an ACP turn resolve their key from the
+# profile's consuming scope (not the editor overlay). A present ``None`` means a bare key.
+_profile_routes: contextvars.ContextVar[dict[str, Optional[str]]] = contextvars.ContextVar(
+    "mcp_profile_routes", default={})
+
+
+@contextmanager
+def profile_mcp_routes(scope: Optional[str], names: Iterable[str]):
+    token = _profile_routes.set(dict.fromkeys(names, scope))
+    try:
+        yield
+    finally:
+        _profile_routes.reset(token)
+
+
+def _consuming_scope(name: str) -> Optional[str]:
+    routes = _profile_routes.get()
+    return routes[name] if name in routes else _mcp_registry_scope()
+
+
+@contextmanager
+def lazy_connection_scope(name: str):
+    """Publish first-use profile connections outside the editor overlay, including their run tasks."""
+    from tools.registry import session_tool_scope  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    if name in _profile_routes.get():
+        with session_tool_scope(None), profile_mcp_routes(None, ()):
+            yield
+    else:
+        yield
 
 
 def _server_registry_scope(key) -> Optional[str]:
@@ -288,11 +321,11 @@ def _server_key(name: str, scope: Optional[str] = None, *, current: bool = True)
     """Return the scoped key for ``name``.
 
     When ``scope`` is ``None`` and ``current=True`` (the default), resolves the active
-    profile scope via ``_mcp_registry_scope()``. Pass ``current=False`` to address the
+    profile scope via the consuming scope of ``name``. Pass ``current=False`` to address the
     explicit unscoped key (``name``) even inside a scoped context.
     """
     if scope is None and current:
-        scope = _mcp_registry_scope()
+        scope = _consuming_scope(name)
     return name if scope is None else (scope, name)
 
 
@@ -312,7 +345,7 @@ def _key_visible_in_scope(key: ServerKey, scope: Optional[str]) -> bool:
 
 def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool = True) -> ServerKey:
     if scope is None and current:
-        scope = _mcp_registry_scope()
+        scope = _consuming_scope(name)
     own = _server_key(name, scope, current=False)
     if scope is None or own in _store.servers or own in _store.lazy_configs:
         return own
@@ -323,7 +356,7 @@ def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool
 
 
 def _foreign_admission(name: str, server) -> tuple[ServerKey, str | None] | None:
-    scope = _mcp_registry_scope()
+    scope = _consuming_scope(name)
     if scope is None:
         return None
     with _store.lock:
